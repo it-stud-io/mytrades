@@ -1,23 +1,68 @@
 # mytrades
-MyTrades is a small and tiny application to manage a personal depot/stock. This means, you can add, list and remove depot items (based on Yahoo Finance, https://de.finance.yahoo.com)  and add/list transactions to/of them.
 
-After managing your personal depot/stock, you are able to create graphs about the development of the items.
+MyTrades is a small command line application to manage a personal stock depot. You can add, list
+and remove depot items, identified by their [Yahoo Finance](https://de.finance.yahoo.com) symbol,
+and record the transactions you make with them.
 
-## technology
-The tool uses Python programming language and is built on top of Linux Bash.
+## Installation
 
-Pre-Requisites:
-- Linux OS (Fedora, Ubuntu...)
-- Python 3.7 (most probably runs with every Python 3.X version, was build on top of 3.7), including pip3 packages:
-  - yfinance 0.1.59
-  - console-menu 0.6.0
+You need [uv](https://docs.astral.sh/uv/); it works on Linux, macOS and Windows.
 
-## installation + launch
-1. make sure pre-requisites are met
-2. clone gitrepo locally into an empty directory (e.g. `mytrades`)
-3. chmod +x to `trade` file in root directory and to all files in directory `code`
-4. run `.\trade` in root directory
+```
+git clone https://github.com/it-stud-io/mytrades.git
+cd mytrades
+uv tool install .
+```
 
-## usage
-In the console menu select option #1 to go to sub-menu "Depot". Here you are able to add new items to your depot using selection #2. When adding an item, the program asks for a symbol code. This code must be existing in the Yahoo Finance database. The tool does an online lookup of the symbol (internet connection needed!). In the Depot msub-menu you have the two further options to list or remove items.
-In the sub-menu "Transactions" you are able to add transactions (by selecting menu entry #2) to a depot item. Every transaction will ask for a depot item symbol (Yahoo Finance symbol), a "booking" time stamp, a unit value (positive = buy, negative = sell), a unit price and a possible fee. Transactions can be listed (grouped by depot item, but not removed. Removing a transaction can be achieved by adding a negation of the transaction.
+## Usage
+
+```
+mytrades depot add SAP.DE       # looks up name and currency on Yahoo Finance
+mytrades depot list
+mytrades depot remove SAP.DE
+
+mytrades tx add SAP.DE          # asks for units, price, fees and date
+mytrades tx add SAP.DE --units -5 --price 191,50 --fees 0 --date "2026-01-15 09:30"
+mytrades tx list [SYMBOL]
+```
+
+- **Units** are positive for a buy and negative for a sell.
+- **Numbers** can use a decimal point or a decimal comma. A single separator is always the decimal
+  separator: `1.234` means 1.234, not 1234.
+- **Currency:** each item has one currency, used for all its transactions. The default is the
+  currency Yahoo quotes the item in; use `--currency EUR` if your broker books in another one.
+- **Transactions can't be deleted.** To revert one, add it again with negated units and fees.
+- **Items can only be removed** if they have no transactions, or if you hold no more units and the
+  last transaction is more than 3 years old. Their transactions are then deleted too.
+- **Offline:** only `depot add` goes online, and not if you give both `--name` and `--currency`.
+
+## Your data
+
+Everything is stored in one SQLite file, `mytrades.db`, in your user's application directory
+(`~/.config/mytrades` on Linux, `~/Library/Application Support/mytrades` on macOS,
+`%APPDATA%\mytrades` on Windows). To use another file, pass `--db FILE` before the command or set
+`MYTRADES_DB`.
+
+### Coming from the old version
+
+Import your old `data` directory once, before adding anything else:
+
+```
+mytrades import-dat path/to/old/data
+```
+
+The `.dat` files are not changed. All items are imported with the currency EUR, because the old
+version asked for all amounts in EUR.
+
+## Development
+
+```
+uv sync
+uv run pytest
+uv run ruff check
+uv run ruff format
+uv run mypy
+```
+
+The code is in `src/mytrades`: `models` (types and input parsing), `storage` (SQLite), `portfolio`
+(rules), `quotes` (Yahoo Finance), `legacy` (import of old files) and `cli`.

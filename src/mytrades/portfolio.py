@@ -1,0 +1,69 @@
+"""Business rules for the depot."""
+
+from datetime import datetime
+
+from mytrades.errors import MyTradesError
+from mytrades.models import DepotItem, Transaction, normalize_symbol
+from mytrades.storage import Storage
+
+RETENTION_YEARS = 3
+
+
+class Portfolio:
+    def __init__(self, storage: Storage) -> None:
+        self._storage = storage
+
+    def items(self) -> list[DepotItem]:
+        return self._storage.items()
+
+    def item(self, symbol: str) -> DepotItem:
+        symbol = normalize_symbol(symbol)
+        item = self._storage.item(symbol)
+        if item is None:
+            raise MyTradesError(f"{symbol} is not in your depot.")
+        return item
+
+    def ensure_new(self, symbol: str) -> None:
+        if self._storage.item(symbol) is not None:
+            raise MyTradesError(f"{symbol} is already in your depot.")
+
+    def add_item(self, item: DepotItem) -> None:
+        self.ensure_new(item.symbol)
+        self._storage.add(items=[item])
+
+    def transactions(self, symbol: str) -> list[Transaction]:
+        return self._storage.transactions(symbol)
+
+    def add_transaction(self, transaction: Transaction) -> None:
+        self.item(transaction.symbol)
+        if transaction.units == 0:
+            raise MyTradesError("Units must not be zero.")
+        if transaction.unit_price < 0:
+            raise MyTradesError("The unit price must not be negative; use negative units to sell.")
+        # Negative fees are allowed: they are needed to revert a transaction.
+        self._storage.add(transactions=[transaction])
+
+    def check_removable(self, symbol: str, now: datetime) -> None:
+        """Raise unless the item has no transactions, or is sold off and past retention."""
+        transactions = self._storage.transactions(symbol)
+        if not transactions:
+            return
+        units = sum(t.units for t in transactions)
+        if units != 0:
+            raise MyTradesError(f"{symbol} can't be removed: you still hold {units} units.")
+        if transactions[-1].timestamp >= _years_before(now, RETENTION_YEARS):
+            raise MyTradesError(
+                f"{symbol} can't be removed: its last transaction is less than"
+                f" {RETENTION_YEARS} years old."
+            )
+
+    def remove_item(self, symbol: str, now: datetime) -> None:
+        self.check_removable(symbol, now)
+        self._storage.remove(symbol)
+
+
+def _years_before(moment: datetime, years: int) -> datetime:
+    try:
+        return moment.replace(year=moment.year - years)
+    except ValueError:  # 29 February
+        return moment.replace(year=moment.year - years, day=28)

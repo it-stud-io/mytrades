@@ -1,9 +1,9 @@
 """Business rules for the depot."""
 
-from datetime import datetime
+from datetime import datetime, time
 
 from mytrades.errors import MyTradesError
-from mytrades.models import DepotItem, Split, Transaction, normalize_symbol
+from mytrades.models import DepotItem, Dividend, Split, Transaction, normalize_symbol
 from mytrades.positions import EPSILON, units_held
 from mytrades.storage import Storage
 
@@ -42,6 +42,23 @@ class Portfolio:
         self.item(split.symbol)
         self._storage.put_split(split)
 
+    def dividends(self, symbol: str) -> list[Dividend]:
+        return self._storage.dividends(symbol)
+
+    def add_dividend(self, dividend: Dividend) -> None:
+        self.item(dividend.symbol)
+        if dividend.amount == 0:
+            raise MyTradesError("The amount must not be zero.")
+        # Units may have been sold between the record date and the payment, so it is enough
+        # that there was a transaction before.
+        transactions = self._storage.transactions(dividend.symbol)
+        if not transactions or transactions[0].timestamp.date() > dividend.date:
+            raise MyTradesError(
+                f"{dividend.symbol} has no transactions up to {dividend.date}."
+                " Add the purchase first, or check the date."
+            )
+        self._storage.add_dividend(dividend)
+
     def add_transaction(self, transaction: Transaction) -> None:
         self.check_transaction(transaction)
         self._storage.add(transactions=[transaction])
@@ -62,9 +79,16 @@ class Portfolio:
         units = units_held(transactions, self._storage.splits(symbol))
         if abs(units) > EPSILON:
             raise MyTradesError(f"{symbol} can't be removed: you still hold {units:f} units.")
-        if transactions[-1].timestamp >= _years_before(now, RETENTION_YEARS):
+        last = max(
+            [transactions[-1].timestamp]
+            + [
+                datetime.combine(dividend.date, time.min)
+                for dividend in self._storage.dividends(symbol)
+            ]
+        )
+        if last >= _years_before(now, RETENTION_YEARS):
             raise MyTradesError(
-                f"{symbol} can't be removed: its last transaction is less than"
+                f"{symbol} can't be removed: its last transaction or dividend is less than"
                 f" {RETENTION_YEARS} years old."
             )
 

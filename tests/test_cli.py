@@ -53,7 +53,7 @@ def test_whole_workflow(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "-1.5" in listing
 
     result = run("depot", "remove", "SAP.DE", answers="y\n")
-    assert "delete its 2 transactions" in result.output
+    assert "delete its 2 transactions and 0 dividends" in result.output
     assert "empty" in run("depot", "list").output
 
 
@@ -147,3 +147,30 @@ def test_csv_import_is_all_or_nothing(tmp_path: Path) -> None:
     assert result.exit_code == 1
     assert "line 3: NOPE" in result.output
     assert "No transactions" in run("tx", "list").output
+
+
+def test_dividends(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COLUMNS", "80")
+    run("depot", "add", "SAP.DE", "--yes")
+    options = ["--units", "10", "--price", "100", "--fees", "0", "--date", "2021-04-19"]
+    run("tx", "add", "SAP.DE", *options)
+    result = run("dividend", "add", "sap.de", answers="1.018,50\n2021-05-14\n")
+    assert result.exit_code == 0, result.output
+    for amount in ("20", "-20"):  # added by mistake, then reverted
+        run("dividend", "add", "SAP.DE", "--amount", amount, "--date", "2021-05-15")
+    assert "1,018.50" in run("dividend", "list").output
+    output = run("holdings").output
+    assert output.count("1,018.50") == 2  # item and total
+    assert "+1,018.50" not in output
+
+
+def test_five_digit_amounts_fit_a_standard_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COLUMNS", "80")
+    run("depot", "add", "SAP.DE", "--yes")
+    for units, price in (("1000", "50.5"), ("-500", "99.99")):
+        options = ["--units", units, "--price", price, "--fees", "0", "--date", "2021-04-19"]
+        run("tx", "add", "SAP.DE", *options)
+    run("dividend", "add", "SAP.DE", "--amount", "12345.67", "--date", "2021-05-01")
+    output = run("holdings").output
+    for amount in ("65,000.00", "+39,750.00", "+24,745.00", "12,345.67"):
+        assert output.count(amount) == 2, output

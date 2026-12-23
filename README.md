@@ -28,6 +28,9 @@ mytrades tx split AAPL 4:1 --date 2020-08-31
 mytrades tx export FILE.csv
 mytrades tx import FILE.csv
 
+mytrades dividend add SAP.DE --amount 35,25 --date 2026-05-08
+mytrades dividend list [SYMBOL]
+
 mytrades holdings               # units, cost, market value and gains
 mytrades chart [SYMBOL]         # HTML chart of the whole depot or one item
 ```
@@ -40,14 +43,17 @@ mytrades chart [SYMBOL]         # HTML chart of the whole depot or one item
 - **Transactions can't be deleted.** To revert one, add it again with the same date and
   price, but negated units and fees.
 - **Items can only be removed** if they have no transactions, or if you hold no more units and the
-  last transaction is more than 3 years old. Their transactions are then deleted too.
+  last transaction or dividend is more than 3 years old. Everything recorded for them is then
+  deleted too.
 - **Offline:** `depot add` doesn't go online if you give both `--name` and `--currency`; `holdings`
   and `chart` don't with `--offline`. Prices are cached and refreshed at most once an hour.
 
 ### How gains are calculated
 
 - Sales use up the **oldest units first (FIFO)**. Fees raise the cost of a buy and lower the
-  proceeds of a sale. Dividends and taxes are not taken into account.
+  proceeds of a sale. Taxes are not taken into account.
+- **Dividends** are shown separately and are not part of the realized gain. Enter the total amount
+  before taxes, in the item's currency. To revert one, add it again with a negated amount.
 - Prices are **converted** to the item's currency with the daily exchange rate. Totals are shown
   per currency.
 - **Splits** must be recorded with `tx split`; you get a warning if Yahoo reports one that you
@@ -58,7 +64,8 @@ mytrades chart [SYMBOL]         # HTML chart of the whole depot or one item
 
 The columns are `symbol`, `date`, `units`, `unit_price` and `fees`, separated by commas or
 semicolons. Transactions that are already recorded are skipped, so a file can be imported again.
-The symbols must be in your depot. Splits are not part of the file.
+The symbols must be in your depot. Splits and dividends are not part of the
+file.
 
 ## Your data
 

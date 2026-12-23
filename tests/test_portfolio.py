@@ -1,0 +1,92 @@
+import sqlite3
+from collections.abc import Iterator
+from datetime import datetime
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from mytrades.errors import MyTradesError
+from mytrades.models import DepotItem, Transaction
+from mytrades.portfolio import Portfolio
+from mytrades.storage import Storage
+
+SAP = DepotItem("SAP.DE", "SAP SE", "EUR")
+NOW = datetime(2024, 2, 29, 12)
+
+
+@pytest.fixture
+def storage(tmp_path: Path) -> Iterator[Storage]:
+    with Storage(tmp_path / "test.db") as storage:
+        storage.add(items=[SAP])
+        yield storage
+
+
+def tx(units: str, when: datetime = NOW, price: str = "0.1") -> Transaction:
+    return Transaction("SAP.DE", when, Decimal(units), Decimal(price), Decimal("0"))
+
+
+def test_data_survives_reopening_exactly(tmp_path: Path) -> None:
+    path = tmp_path / "sub" / "test.db"
+    with Storage(path) as storage:
+        storage.add([SAP], [tx("0.1")])
+    with Storage(path) as storage:
+        assert storage.items() == [SAP]
+        assert storage.transactions("SAP.DE") == [tx("0.1")]
+
+
+def test_failed_write_changes_nothing(storage: Storage) -> None:
+    with pytest.raises(sqlite3.IntegrityError):
+        storage.add(items=[DepotItem("NEW", "New", "EUR"), SAP])
+    assert storage.items() == [SAP]
+
+
+def test_newer_schema_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "new.db"
+    db = sqlite3.connect(path)
+    db.execute("PRAGMA user_version = 99")
+    db.close()
+    with pytest.raises(MyTradesError, match="newer version"):
+        Storage(path)
+
+
+def test_duplicate_item_is_refused(storage: Storage) -> None:
+    with pytest.raises(MyTradesError, match="already"):
+        Portfolio(storage).add_item(SAP)
+
+
+@pytest.mark.parametrize(("units", "price"), [("0", "1"), ("1", "-1")])
+def test_invalid_transaction_is_refused(storage: Storage, units: str, price: str) -> None:
+    with pytest.raises(MyTradesError):
+        Portfolio(storage).add_transaction(tx(units, price=price))
+    assert storage.transactions("SAP.DE") == []
+
+
+def test_remove_without_transactions(storage: Storage) -> None:
+    Portfolio(storage).remove_item("SAP.DE", NOW)
+    assert storage.items() == []
+
+
+@pytest.mark.parametrize(
+    ("sell_units", "sold_on", "reason"),
+    [
+        ("-1", datetime(2020, 1, 1), "still hold"),
+        ("-3", datetime(2021, 2, 28, 12), "less than 3 years"),
+    ],
+)
+def test_remove_is_refused(
+    storage: Storage, sell_units: str, sold_on: datetime, reason: str
+) -> None:
+    storage.add(transactions=[tx("3", datetime(2019, 1, 1)), tx(sell_units, sold_on)])
+    with pytest.raises(MyTradesError, match=reason):
+        Portfolio(storage).remove_item("SAP.DE", NOW)
+    assert len(storage.transactions("SAP.DE")) == 2
+
+
+def test_remove_after_retention_deletes_transactions(storage: Storage) -> None:
+    # 0.1 + 0.2 - 0.3 is only zero with exact decimals.
+    old = datetime(2021, 2, 28, 11)
+    storage.add(transactions=[tx("0.1", old), tx("0.2", old), tx("-0.3", old)])
+    Portfolio(storage).remove_item("SAP.DE", NOW)
+    assert storage.items() == []
+    assert storage.transactions("SAP.DE") == []

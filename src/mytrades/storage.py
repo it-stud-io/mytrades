@@ -2,19 +2,20 @@
 
 import sqlite3
 from collections.abc import Iterable
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from types import TracebackType
 from typing import Self
 
 from mytrades.errors import MyTradesError
-from mytrades.models import DepotItem, Transaction
-
-SCHEMA_VERSION = 1
+from mytrades.models import DepotItem, Split, Transaction
 
 # Amounts are stored as text because SQLite has no exact decimal type.
-_SCHEMA = """
+# Each script upgrades the schema by one version; never change a released one.
+_MIGRATIONS = [
+    """
 BEGIN;
 CREATE TABLE item (
     symbol TEXT PRIMARY KEY,
@@ -33,7 +34,47 @@ CREATE TABLE trade (
 CREATE INDEX trade_symbol ON trade (symbol, timestamp);
 PRAGMA user_version = 1;
 COMMIT;
-"""
+""",
+    """
+BEGIN;
+CREATE TABLE split (
+    symbol TEXT NOT NULL REFERENCES item (symbol),
+    date TEXT NOT NULL,
+    new INTEGER NOT NULL,
+    old INTEGER NOT NULL,
+    PRIMARY KEY (symbol, date)
+);
+-- The tables below only cache online data, for items as well as exchange rates.
+CREATE TABLE quote_source (
+    symbol TEXT PRIMARY KEY,
+    currency TEXT NOT NULL,
+    start TEXT NOT NULL,
+    fetched_at TEXT NOT NULL
+);
+CREATE TABLE quote (
+    symbol TEXT NOT NULL,
+    date TEXT NOT NULL,
+    close TEXT NOT NULL,
+    PRIMARY KEY (symbol, date)
+) WITHOUT ROWID;
+CREATE TABLE quote_split (
+    symbol TEXT NOT NULL,
+    date TEXT NOT NULL,
+    new INTEGER NOT NULL,
+    old INTEGER NOT NULL,
+    PRIMARY KEY (symbol, date)
+);
+PRAGMA user_version = 2;
+COMMIT;
+""",
+]
+
+
+@dataclass(frozen=True)
+class QuoteSource:
+    currency: str
+    start: date  # quotes were requested from this day on
+    fetched_at: datetime
 
 
 class Storage:
@@ -45,10 +86,10 @@ class Storage:
         try:
             self._db.execute("PRAGMA foreign_keys = ON")
             version = self._db.execute("PRAGMA user_version").fetchone()[0]
-            if version == 0:
-                self._db.executescript(_SCHEMA)
-            elif version != SCHEMA_VERSION:
+            if version > len(_MIGRATIONS):
                 raise MyTradesError(f"{path} was created by a newer version of MyTrades.")
+            for script in _MIGRATIONS[version:]:
+                self._db.executescript(script)
         except BaseException:
             self._db.close()
             raise
@@ -114,5 +155,63 @@ class Storage:
     def remove(self, symbol: str) -> None:
         """Remove an item together with its transactions."""
         with self._db:
-            self._db.execute("DELETE FROM trade WHERE symbol = ?", (symbol,))
-            self._db.execute("DELETE FROM item WHERE symbol = ?", (symbol,))
+            for table in ("trade", "split", "quote", "quote_split", "quote_source", "item"):
+                self._db.execute(f"DELETE FROM {table} WHERE symbol = ?", (symbol,))
+
+    def splits(self, symbol: str) -> list[Split]:
+        return self._splits("split", symbol)
+
+    def put_split(self, split: Split) -> None:
+        """Record a split, replacing one on the same day."""
+        with self._db:
+            self._put_splits("split", [split])
+
+    def quote_source(self, symbol: str) -> QuoteSource | None:
+        row = self._db.execute(
+            "SELECT currency, start, fetched_at FROM quote_source WHERE symbol = ?", (symbol,)
+        ).fetchone()
+        if row is None:
+            return None
+        return QuoteSource(row[0], date.fromisoformat(row[1]), datetime.fromisoformat(row[2]))
+
+    def quotes(self, symbol: str) -> dict[date, Decimal]:
+        """Return closing prices as traded, i.e. not adjusted for splits, by date."""
+        rows = self._db.execute(
+            "SELECT date, close FROM quote WHERE symbol = ? ORDER BY date", (symbol,)
+        )
+        return {date.fromisoformat(day): Decimal(close) for day, close in rows}
+
+    def quote_splits(self, symbol: str) -> list[Split]:
+        """Return the splits reported by the quote provider."""
+        return self._splits("quote_split", symbol)
+
+    def put_quotes(
+        self,
+        symbol: str,
+        source: QuoteSource,
+        quotes: dict[date, Decimal],
+        splits: Iterable[Split],
+    ) -> None:
+        with self._db:
+            self._db.execute(
+                "INSERT OR REPLACE INTO quote_source (symbol, currency, start, fetched_at)"
+                " VALUES (?, ?, ?, ?)",
+                (symbol, source.currency, source.start.isoformat(), source.fetched_at.isoformat()),
+            )
+            self._db.executemany(
+                "INSERT OR REPLACE INTO quote (symbol, date, close) VALUES (?, ?, ?)",
+                [(symbol, day.isoformat(), str(close)) for day, close in quotes.items()],
+            )
+            self._put_splits("quote_split", splits)
+
+    def _splits(self, table: str, symbol: str) -> list[Split]:
+        rows = self._db.execute(
+            f"SELECT symbol, date, new, old FROM {table} WHERE symbol = ? ORDER BY date", (symbol,)
+        )
+        return [Split(symbol, date.fromisoformat(day), new, old) for symbol, day, new, old in rows]
+
+    def _put_splits(self, table: str, splits: Iterable[Split]) -> None:
+        self._db.executemany(
+            f"INSERT OR REPLACE INTO {table} (symbol, date, new, old) VALUES (?, ?, ?, ?)",
+            [(s.symbol, s.date.isoformat(), s.new, s.old) for s in splits],
+        )

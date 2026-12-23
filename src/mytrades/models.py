@@ -2,7 +2,7 @@
 
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 from mytrades.errors import MyTradesError
@@ -27,6 +27,26 @@ class Transaction:
     units: Decimal  # positive = buy, negative = sell
     unit_price: Decimal
     fees: Decimal
+
+
+@dataclass(frozen=True)
+class Split:
+    """`old` units became `new` units at the start of `date`."""
+
+    symbol: str
+    date: date
+    new: int
+    old: int
+
+    def __str__(self) -> str:
+        return f"{self.new}:{self.old}"
+
+
+def parse_ratio(text: str) -> tuple[int, int]:
+    match = re.fullmatch(r"\s*([1-9]\d*)\s*:\s*([1-9]\d*)\s*", text)
+    if match is None:
+        raise MyTradesError(f"'{text}' is not a split ratio (use new:old, e.g. 4:1).")
+    return int(match[1]), int(match[2])
 
 
 def parse_decimal(text: str) -> Decimal:

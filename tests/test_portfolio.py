@@ -1,15 +1,15 @@
 import sqlite3
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from mytrades.errors import MyTradesError
-from mytrades.models import DepotItem, Transaction
+from mytrades.models import DepotItem, Split, Transaction
 from mytrades.portfolio import Portfolio
-from mytrades.storage import Storage
+from mytrades.storage import _MIGRATIONS, Storage
 
 SAP = DepotItem("SAP.DE", "SAP SE", "EUR")
 NOW = datetime(2024, 2, 29, 12)
@@ -90,3 +90,22 @@ def test_remove_after_retention_deletes_transactions(storage: Storage) -> None:
     Portfolio(storage).remove_item("SAP.DE", NOW)
     assert storage.items() == []
     assert storage.transactions("SAP.DE") == []
+
+
+def test_remove_after_split(storage: Storage) -> None:
+    storage.add(transactions=[tx("10", datetime(2019, 1, 1)), tx("-40", datetime(2020, 1, 1))])
+    storage.put_split(Split("SAP.DE", date(2019, 6, 1), 4, 1))
+    Portfolio(storage).remove_item("SAP.DE", NOW)
+    assert storage.items() == []
+
+
+def test_version_1_database_is_upgraded(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)
+    db.executescript(_MIGRATIONS[0])
+    db.execute("INSERT INTO item VALUES ('SAP.DE', 'SAP SE', 'EUR', NULL)")
+    db.commit()
+    db.close()
+    with Storage(path) as storage:
+        assert storage.items() == [SAP]
+        assert storage.splits("SAP.DE") == []

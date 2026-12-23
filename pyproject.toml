@@ -1,6 +1,6 @@
 [project]
 name = "mytrades"
-version = "0.2.0"
+version = "0.3.0"
 description = "Manage a personal stock depot from the command line"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -32,7 +32,7 @@ strict = true
 files = ["src", "tests"]
 
 [[tool.mypy.overrides]]
-module = "yfinance.*"
+module = ["pandas.*", "yfinance.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

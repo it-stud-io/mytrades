@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyTrades</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --surface: #ffffff; --text: #191919; --muted: #666666; --grid: #e6e6e6;
+  --series-1: #257de0; --series-2: #f47230;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #191919; --text: #efefef; --muted: #9c9c9c; --grid: #333333;
+    --series-1: #338ced; --series-2: #e76624;
+  }
+}
+body { margin: 0 auto; max-width: 1000px; padding: 24px 16px; background: var(--surface);
+  color: var(--text); font: 14px/1.5 system-ui, sans-serif; }
+h1 { font-size: 22px; margin: 0 0 24px; }
+h2 { font-size: 16px; margin: 0; }
+section { margin-bottom: 40px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 20px; color: var(--muted); margin: 4px 0 8px; }
+.key { display: inline-block; width: 16px; border-top: 2px solid; vertical-align: middle;
+  margin-right: 6px; }
+.plot { position: relative; }
+svg { display: block; width: 100%; outline-offset: 2px; }
+svg text { fill: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.tip { position: absolute; top: 0; pointer-events: none; background: var(--surface);
+  border: 1px solid var(--grid); border-radius: 6px; padding: 6px 10px; white-space: nowrap;
+  box-shadow: 0 2px 8px #0003; color: var(--muted); }
+.tip strong { color: var(--text); }
+summary { cursor: pointer; color: var(--muted); }
+.table { max-height: 320px; overflow: auto; }
+table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { padding: 2px 16px 2px 0; text-align: right; }
+th { position: sticky; top: 0; background: var(--surface); }
+</style>
+</head>
+<body>
+<h1></h1>
+<script>
+"use strict";
+const DATA = /*DATA*/null;
+const HEIGHT = 300, TOP = 12, BOTTOM = 26, RIGHT = 12;
+const COLORS = ["var(--series-1)", "var(--series-2)"];
+const money = new Intl.NumberFormat(undefined,
+  { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+function el(parent, name, text, attributes = {}) {
+  const node = document.createElement(name);
+  if (text !== undefined) node.textContent = text;
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  parent.append(node);
+  return node;
+}
+function svg(parent, name, attributes, text) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", name);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  if (text !== undefined) node.textContent = text;
+  parent.append(node);
+  return node;
+}
+function ticks(low, high) {
+  const raw = (high - low) / 5, power = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * power).find(s => s >= raw);
+  const result = [];
+  for (let i = Math.floor(low / step); ; i++) {
+    result.push(i * step);
+    if (i * step >= high) return result;
+  }
+}
+function key(parent, color) {
+  el(parent, "span", undefined, { class: "key" }).style.borderColor = color;
+}
+
+function draw(chart) {
+  const section = el(document.body, "section");
+  el(section, "h2", chart.title);
+  const legend = el(section, "div", undefined, { class: "legend" });
+  if (chart.series.length > 1) chart.series.forEach((s, i) => {
+    const entry = el(legend, "span");
+    key(entry, COLORS[i]);
+    entry.append(s.name);
+  });
+  if (chart.trades.length) { el(legend, "span", "▲ Buy"); el(legend, "span", "▼ Sell"); }
+  const plot = el(section, "div", undefined, { class: "plot" });
+
+  const details = el(section, "details");
+  el(details, "summary", "Show as table");
+  details.addEventListener("toggle", () => {
+    const table = el(el(details, "div", undefined, { class: "table" }), "table");
+    const head = el(table, "tr");
+    ["Date", ...chart.series.map(s => s.name)].forEach(h => el(head, "th", h));
+    for (let i = chart.days.length - 1; i >= 0; i--) {
+      const row = el(table, "tr");
+      el(row, "td", chart.days[i]);
+      chart.series.forEach(s => el(row, "td", money.format(s.values[i])));
+    }
+  }, { once: true });
+
+  const times = chart.days.map(d => Date.parse(d));
+  const first = times[0], last = times[times.length - 1];
+  const all = chart.series.flatMap(s => s.values);
+  let low = Math.min(...minMax(all)), high = Math.max(...minMax(all));
+  if (chart.series.length > 1) low = Math.min(low, 0);
+  if (low === high) { low = Math.min(0, low); high = high || 1; }
+  const yTicks = ticks(low, high);
+  low = yTicks[0]; high = yTicks[yTicks.length - 1];
+  const digits = high - low < 10 ? 2 : 0;
+  const tickText = new Intl.NumberFormat(undefined,
+    { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  const left = 12 + 7.5 * Math.max(...yTicks.map(t => tickText.format(t).length));
+
+  function paint() {
+    plot.replaceChildren();
+    const width = plot.clientWidth;
+    const x = t => first === last ? (left + width - RIGHT) / 2
+      : left + (t - first) / (last - first) * (width - left - RIGHT);
+    const y = v => TOP + (high - v) / (high - low) * (HEIGHT - TOP - BOTTOM);
+    const root = svg(plot, "svg", { viewBox: `0 0 ${width} ${HEIGHT}`, height: HEIGHT,
+      tabindex: 0, role: "img",
+      "aria-label": `${chart.title}, ${chart.days[0]} to ${chart.days[chart.days.length - 1]}.`
+        + " Use the arrow keys to read values." });
+    for (const t of yTicks) {
+      svg(root, "line", { x1: left, x2: width - RIGHT, y1: y(t), y2: y(t),
+        stroke: "var(--grid)" });
+      svg(root, "text", { x: left - 6, y: y(t) + 4, "text-anchor": "end" }, tickText.format(t));
+    }
+    const count = Math.max(2, Math.min(6, Math.floor(width / 130)));
+    const long = last - first > 300 * 864e5;
+    const dateText = new Intl.DateTimeFormat(undefined, long
+      ? { month: "short", year: "numeric", timeZone: "UTC" }
+      : { day: "numeric", month: "short", timeZone: "UTC" });
+    for (let i = 0; i < (first === last ? 1 : count); i++) {
+      const t = first + (last - first) * i / (count - 1);
+      const anchor = first === last ? "middle" : i === 0 ? "start"
+        : i === count - 1 ? "end" : "middle";
+      svg(root, "text", { x: x(t), y: HEIGHT - 6, "text-anchor": anchor }, dateText.format(t));
+    }
+    chart.series.forEach((s, i) => {
+      if (s.values.length === 1) {
+        svg(root, "circle", { cx: x(first), cy: y(s.values[0]), r: 4, fill: COLORS[i] });
+        return;
+      }
+      const points = s.values.map((v, j) => `${x(times[j]).toFixed(1)},${y(v).toFixed(1)}`);
+      svg(root, "polyline", { points: points.join(" "), fill: "none", stroke: COLORS[i],
+        "stroke-width": 2, "stroke-linejoin": "round" });
+    });
+    for (const trade of chart.trades) {
+      const cx = x(times[trade.index]), cy = y(chart.series[0].values[trade.index]);
+      const d = trade.units.startsWith("-") ? 6 : -6;
+      svg(root, "path", { d: `M${cx - 6},${cy - d}H${cx + 6}L${cx},${cy + d}Z`,
+        fill: "var(--text)", stroke: "var(--surface)", "stroke-width": 2,
+        "paint-order": "stroke" });
+    }
+
+    const cross = svg(root, "line", { y1: TOP, y2: HEIGHT - BOTTOM, stroke: "var(--muted)",
+      visibility: "hidden" });
+    const tip = el(plot, "div", undefined, { class: "tip" });
+    tip.hidden = true;
+    let current = times.length - 1;
+    function show(index) {
+      current = Math.max(0, Math.min(times.length - 1, index));
+      const at = x(times[current]);
+      cross.setAttribute("x1", at); cross.setAttribute("x2", at);
+      cross.setAttribute("visibility", "visible");
+      tip.replaceChildren();
+      el(tip, "div", chart.days[current]);
+      chart.series.forEach((s, i) => {
+        const row = el(tip, "div");
+        key(row, COLORS[i]);
+        el(row, "strong", money.format(s.values[current]));
+        row.append(` ${s.name}`);
+      });
+      for (const trade of chart.trades) if (trade.index === current)
+        el(tip, "div", `${trade.units.startsWith("-") ? "▼ Sell" : "▲ Buy"} ${trade.units}`);
+      tip.hidden = false;
+      const flip = at + 12 + tip.offsetWidth > width;
+      tip.style.left = `${Math.max(0, flip ? at - 12 - tip.offsetWidth : at + 12)}px`;
+    }
+    function hide() { tip.hidden = true; cross.setAttribute("visibility", "hidden"); }
+    root.addEventListener("pointermove", event => {
+      const position = event.clientX - root.getBoundingClientRect().left;
+      let best = 0;
+      times.forEach((t, i) => {
+        if (Math.abs(x(t) - position) < Math.abs(x(times[best]) - position)) best = i;
+      });
+      show(best);
+    });
+    root.addEventListener("pointerleave", hide);
+    root.addEventListener("focus", () => show(current));
+    root.addEventListener("blur", hide);
+    root.addEventListener("keydown", event => {
+      const move = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+      if (move) { event.preventDefault(); show(current + move); }
+    });
+  }
+  let painted = 0;
+  new ResizeObserver(() => {
+    if (plot.clientWidth !== painted) { painted = plot.clientWidth; paint(); }
+  }).observe(plot);
+}
+function minMax(values) {
+  return [values.reduce((a, b) => Math.min(a, b)), values.reduce((a, b) => Math.max(a, b))];
+}
+
+document.title = DATA.title;
+document.querySelector("h1").textContent = DATA.title;
+DATA.charts.forEach(draw);
+</script>
+</body>
+</html>

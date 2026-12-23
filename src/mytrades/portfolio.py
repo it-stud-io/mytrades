@@ -3,7 +3,8 @@
 from datetime import datetime
 
 from mytrades.errors import MyTradesError
-from mytrades.models import DepotItem, Transaction, normalize_symbol
+from mytrades.models import DepotItem, Split, Transaction, normalize_symbol
+from mytrades.positions import EPSILON, units_held
 from mytrades.storage import Storage
 
 RETENTION_YEARS = 3
@@ -34,23 +35,33 @@ class Portfolio:
     def transactions(self, symbol: str) -> list[Transaction]:
         return self._storage.transactions(symbol)
 
+    def splits(self, symbol: str) -> list[Split]:
+        return self._storage.splits(symbol)
+
+    def add_split(self, split: Split) -> None:
+        self.item(split.symbol)
+        self._storage.put_split(split)
+
     def add_transaction(self, transaction: Transaction) -> None:
+        self.check_transaction(transaction)
+        self._storage.add(transactions=[transaction])
+
+    def check_transaction(self, transaction: Transaction) -> None:
         self.item(transaction.symbol)
         if transaction.units == 0:
             raise MyTradesError("Units must not be zero.")
         if transaction.unit_price < 0:
             raise MyTradesError("The unit price must not be negative; use negative units to sell.")
         # Negative fees are allowed: they are needed to revert a transaction.
-        self._storage.add(transactions=[transaction])
 
     def check_removable(self, symbol: str, now: datetime) -> None:
         """Raise unless the item has no transactions, or is sold off and past retention."""
         transactions = self._storage.transactions(symbol)
         if not transactions:
             return
-        units = sum(t.units for t in transactions)
-        if units != 0:
-            raise MyTradesError(f"{symbol} can't be removed: you still hold {units} units.")
+        units = units_held(transactions, self._storage.splits(symbol))
+        if abs(units) > EPSILON:
+            raise MyTradesError(f"{symbol} can't be removed: you still hold {units:f} units.")
         if transactions[-1].timestamp >= _years_before(now, RETENTION_YEARS):
             raise MyTradesError(
                 f"{symbol} can't be removed: its last transaction is less than"

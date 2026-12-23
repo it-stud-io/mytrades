@@ -1,3 +1,5 @@
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -5,15 +7,23 @@ from typer.testing import CliRunner, Result
 
 from mytrades import cli
 from mytrades.models import DepotItem
+from mytrades.quotes import History
 
 
 class FakeQuotes:
     def lookup(self, symbol: str) -> DepotItem | None:
         return DepotItem(symbol, "SAP [SE]", "EUR") if symbol == "SAP.DE" else None
 
+    def history(self, symbol: str, start: date) -> History | None:
+        closes = {date(2021, 4, 19): Decimal(100), date(2021, 4, 20): Decimal(130)}
+        return History("EUR", closes, [])
+
 
 class NoQuotes:
     def lookup(self, symbol: str) -> DepotItem | None:
+        raise AssertionError("must not go online")
+
+    def history(self, symbol: str, start: date) -> History | None:
         raise AssertionError("must not go online")
 
 
@@ -73,3 +83,67 @@ def test_expected_errors_are_messages(args: tuple[str, ...]) -> None:
     result = run(*args)
     assert result.exit_code == 1
     assert "Error: " in result.output
+
+
+def test_holdings_and_chart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COLUMNS", "80")
+    run("depot", "add", "SAP.DE", "--yes", "--name", "</script>")
+    run(
+        "tx",
+        "add",
+        "SAP.DE",
+        "--units",
+        "10",
+        "--price",
+        "100",
+        "--date",
+        "2021-04-19",
+        answers="0\n",
+    )
+    output = run("holdings").output
+    assert "1,300.00" in output
+    assert "+300.00" in output
+
+    monkeypatch.setattr(cli, "quote_provider", NoQuotes)
+    path = tmp_path / "out.html"
+    for args in (["SAP.DE"], []):
+        result = run("chart", *args, "--offline", "--no-open", "-o", str(path))
+        assert result.exit_code == 0, result.output
+        html = path.read_text(encoding="utf-8")
+        assert "1300.0" in html
+        assert html.count("</script>") == 1
+        assert "/*DATA*/" not in html
+
+
+def test_chart_without_data() -> None:
+    result = run("chart", "--no-open")
+    assert result.exit_code == 1
+    assert "nothing to chart" in result.output
+
+
+def test_csv_round_trip(tmp_path: Path) -> None:
+    run("depot", "add", "SAP.DE", "--yes")
+    source = tmp_path / "in.csv"
+    source.write_text(
+        "symbol;date;units;unit_price;fees\n"
+        "sap.de;2021-04-19;1,5;100,10;\n"
+        "SAP.DE;2021-04-19;1,5;100,10;0\n",
+        encoding="utf-8-sig",
+    )
+    assert "Imported 2 transactions, skipped 0" in run("tx", "import", str(source)).output
+    target = tmp_path / "out.csv"
+    assert "Exported 2" in run("tx", "export", str(target)).output
+    assert run("tx", "export", str(target)).exit_code == 1  # never overwrites
+    assert "Imported 0 transactions, skipped 2" in run("tx", "import", str(target)).output
+
+
+def test_csv_import_is_all_or_nothing(tmp_path: Path) -> None:
+    run("depot", "add", "SAP.DE", "--yes")
+    source = tmp_path / "in.csv"
+    source.write_text(
+        "symbol,date,units,unit_price,fees\nSAP.DE,2021-04-19,1,1,0\nNOPE,2021-04-19,1,1,0\n"
+    )
+    result = run("tx", "import", str(source))
+    assert result.exit_code == 1
+    assert "line 3: NOPE" in result.output
+    assert "No transactions" in run("tx", "list").output

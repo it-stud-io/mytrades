@@ -2,7 +2,7 @@
 
 MyTrades is a small command line application to manage a personal stock depot. You can add, list
 and remove depot items, identified by their [Yahoo Finance](https://de.finance.yahoo.com) symbol,
-record the transactions you make with them, and see your gains and charts of the development.
+record your transactions and dividends, and see your gains and charts of the development.
 
 ## Installation
 
@@ -13,6 +13,16 @@ git clone https://github.com/it-stud-io/mytrades.git
 cd mytrades
 uv tool install .
 ```
+
+To update, run this in the same directory:
+
+```
+git pull
+uv tool install --reinstall .
+```
+
+A new version may upgrade your database the first time you use it. Older versions can't open it
+afterwards, so copy `mytrades.db` first (see [Your data](#your-data)).
 
 ## Usage
 
@@ -31,7 +41,7 @@ mytrades tx import FILE.csv
 mytrades dividend add SAP.DE --amount 35,25 --date 2026-05-08
 mytrades dividend list [SYMBOL]
 
-mytrades holdings               # units, cost, market value and gains
+mytrades holdings               # units, cost, market value, gains and dividends
 mytrades chart [SYMBOL]         # HTML chart of the whole depot or one item
 ```
 
@@ -47,13 +57,17 @@ mytrades chart [SYMBOL]         # HTML chart of the whole depot or one item
   deleted too.
 - **Offline:** `depot add` doesn't go online if you give both `--name` and `--currency`; `holdings`
   and `chart` don't with `--offline`. Prices are cached and refreshed at most once an hour.
+- **Charts** are saved as `chart.html` next to the database, or in the file given with `--output`.
+  The file contains the values of your depot, so be careful when sharing it. Dividends are not
+  included in charts.
 
 ### How gains are calculated
 
 - Sales use up the **oldest units first (FIFO)**. Fees raise the cost of a buy and lower the
   proceeds of a sale. Taxes are not taken into account.
 - **Dividends** are shown separately and are not part of the realized gain. Enter the total amount
-  before taxes, in the item's currency. To revert one, add it again with a negated amount.
+  before taxes, in the item's currency. To revert one, add it again with the same
+  date and a negated amount.
 - Prices are **converted** to the item's currency with the daily exchange rate. Totals are shown
   per currency.
 - **Splits** must be recorded with `tx split`; you get a warning if Yahoo reports one that you
@@ -64,8 +78,7 @@ mytrades chart [SYMBOL]         # HTML chart of the whole depot or one item
 
 The columns are `symbol`, `date`, `units`, `unit_price` and `fees`, separated by commas or
 semicolons. Transactions that are already recorded are skipped, so a file can be imported again.
-The symbols must be in your depot. Splits and dividends are not part of the
-file.
+The symbols must be in your depot. Splits and dividends are not part of the file.
 
 ## Your data
 

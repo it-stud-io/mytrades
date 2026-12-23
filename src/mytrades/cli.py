@@ -283,7 +283,9 @@ def tx_add(
     units: Annotated[str, typer.Option(prompt=True, help="Positive = buy, negative = sell.")],
     price: Annotated[str, typer.Option(prompt="Unit price", help="Price per unit.")],
     fees: Annotated[str, typer.Option(prompt=True, help="Total fees.")] = "0",
-    date: Annotated[str | None, typer.Option(help="YYYY-MM-DD [HH:MM], local time.")] = None,
+    date: Annotated[
+        str | None, typer.Option(help="YYYY-MM-DD [HH:MM], local time (asked for if missing).")
+    ] = None,
 ) -> None:
     """Add a transaction. Values that aren't given as options are asked for.
 

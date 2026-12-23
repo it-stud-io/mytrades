@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from mytrades.errors import MyTradesError
-from mytrades.models import DepotItem, Split, Transaction
+from mytrades.models import DepotItem, Dividend, Split, Transaction
 from mytrades.portfolio import Portfolio
 from mytrades.storage import _MIGRATIONS, Storage
 
@@ -99,13 +99,37 @@ def test_remove_after_split(storage: Storage) -> None:
     assert storage.items() == []
 
 
-def test_version_1_database_is_upgraded(tmp_path: Path) -> None:
+@pytest.mark.parametrize("version", range(1, len(_MIGRATIONS)))
+def test_older_database_is_upgraded(tmp_path: Path, version: int) -> None:
     path = tmp_path / "old.db"
     db = sqlite3.connect(path)
-    db.executescript(_MIGRATIONS[0])
+    for script in _MIGRATIONS[:version]:
+        db.executescript(script)
     db.execute("INSERT INTO item VALUES ('SAP.DE', 'SAP SE', 'EUR', NULL)")
     db.commit()
     db.close()
     with Storage(path) as storage:
         assert storage.items() == [SAP]
         assert storage.splits("SAP.DE") == []
+        assert storage.dividends("SAP.DE") == []
+
+
+def test_dividend_needs_an_earlier_transaction(storage: Storage) -> None:
+    portfolio = Portfolio(storage)
+    dividend = Dividend("SAP.DE", date(2020, 5, 1), Decimal("35.25"))
+    with pytest.raises(MyTradesError, match="no transactions up to 2020-05-01"):
+        portfolio.add_dividend(dividend)
+    storage.add(transactions=[tx("1", datetime(2020, 5, 1, 9))])
+    portfolio.add_dividend(dividend)
+    with pytest.raises(MyTradesError, match="zero"):
+        portfolio.add_dividend(Dividend("SAP.DE", date(2020, 5, 1), Decimal(0)))
+    assert storage.dividends("SAP.DE") == [dividend]
+
+
+def test_recent_dividend_prevents_removal(storage: Storage) -> None:
+    storage.add(transactions=[tx("1", datetime(2020, 1, 1)), tx("-1", datetime(2020, 1, 2))])
+    storage.add_dividend(Dividend("SAP.DE", date(2021, 3, 1), Decimal(1)))
+    with pytest.raises(MyTradesError, match="less than 3 years"):
+        Portfolio(storage).remove_item("SAP.DE", NOW)
+    Portfolio(storage).remove_item("SAP.DE", datetime(2024, 3, 2))
+    assert storage.dividends("SAP.DE") == []

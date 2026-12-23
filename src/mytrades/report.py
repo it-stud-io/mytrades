@@ -17,6 +17,7 @@ class Holding:
     item: DepotItem
     position: Position
     price: Decimal | None
+    dividends: Decimal
 
     @property
     def value(self) -> Decimal | None:
@@ -56,7 +57,9 @@ class Report:
                 continue
             position = history[-1][1]
             prices = self._prices(item, history) if position.units else None
-            result.append(Holding(item, position, prices.closes[-1] if prices else None))
+            price = prices.closes[-1] if prices else None
+            dividends = sum((d.amount for d in self._storage.dividends(item.symbol)), Decimal(0))
+            result.append(Holding(item, position, price, dividends))
         return result
 
     def development(self, item: DepotItem) -> Development | None:

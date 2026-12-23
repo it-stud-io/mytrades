@@ -132,3 +132,4 @@ dmypy.json
 *.dat
 *.db
 *.db-journal
+/chart.html

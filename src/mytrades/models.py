@@ -30,6 +30,13 @@ class Transaction:
 
 
 @dataclass(frozen=True)
+class Dividend:
+    symbol: str
+    date: date  # of the payment
+    amount: Decimal  # for all units, before taxes; negative to revert a payment
+
+
+@dataclass(frozen=True)
 class Split:
     """`old` units became `new` units at the start of `date`."""
 

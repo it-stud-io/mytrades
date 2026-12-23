@@ -10,7 +10,7 @@ from types import TracebackType
 from typing import Self
 
 from mytrades.errors import MyTradesError
-from mytrades.models import DepotItem, Split, Transaction
+from mytrades.models import DepotItem, Dividend, Split, Transaction
 
 # Amounts are stored as text because SQLite has no exact decimal type.
 # Each script upgrades the schema by one version; never change a released one.
@@ -67,7 +67,23 @@ CREATE TABLE quote_split (
 PRAGMA user_version = 2;
 COMMIT;
 """,
+    """
+BEGIN;
+CREATE TABLE dividend (
+    id INTEGER PRIMARY KEY,
+    symbol TEXT NOT NULL REFERENCES item (symbol),
+    date TEXT NOT NULL,
+    amount TEXT NOT NULL
+);
+CREATE INDEX dividend_symbol ON dividend (symbol, date);
+PRAGMA user_version = 3;
+COMMIT;
+""",
 ]
+
+
+# All tables with data of an item; the item itself is last because the others refer to it.
+_ITEM_TABLES = ("trade", "dividend", "split", "quote", "quote_split", "quote_source", "item")
 
 
 @dataclass(frozen=True)
@@ -153,10 +169,27 @@ class Storage:
             )
 
     def remove(self, symbol: str) -> None:
-        """Remove an item together with its transactions."""
+        """Remove an item together with everything recorded for it."""
         with self._db:
-            for table in ("trade", "split", "quote", "quote_split", "quote_source", "item"):
+            for table in _ITEM_TABLES:
                 self._db.execute(f"DELETE FROM {table} WHERE symbol = ?", (symbol,))
+
+    def dividends(self, symbol: str) -> list[Dividend]:
+        rows = self._db.execute(
+            "SELECT symbol, date, amount FROM dividend WHERE symbol = ? ORDER BY date, id",
+            (symbol,),
+        )
+        return [
+            Dividend(symbol, date.fromisoformat(day), Decimal(amount))
+            for symbol, day, amount in rows
+        ]
+
+    def add_dividend(self, dividend: Dividend) -> None:
+        with self._db:
+            self._db.execute(
+                "INSERT INTO dividend (symbol, date, amount) VALUES (?, ?, ?)",
+                (dividend.symbol, dividend.date.isoformat(), str(dividend.amount)),
+            )
 
     def splits(self, symbol: str) -> list[Split]:
         return self._splits("split", symbol)

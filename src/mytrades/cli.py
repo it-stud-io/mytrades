@@ -22,6 +22,7 @@ from mytrades.legacy import import_dat
 from mytrades.market import Market
 from mytrades.models import (
     DepotItem,
+    Dividend,
     Split,
     Transaction,
     normalize_currency,
@@ -39,8 +40,10 @@ from mytrades.storage import Storage
 app = typer.Typer(no_args_is_help=True, help="Manage your personal stock depot.")
 depot_app = typer.Typer(no_args_is_help=True, help="List, add and remove depot items.")
 tx_app = typer.Typer(no_args_is_help=True, help="List and add transactions.")
+dividend_app = typer.Typer(no_args_is_help=True, help="List and add dividends.")
 app.add_typer(depot_app, name="depot")
 app.add_typer(tx_app, name="tx")
+app.add_typer(dividend_app, name="dividend")
 
 Symbol = Annotated[str, typer.Argument(help="Yahoo Finance symbol, e.g. SAP.DE")]
 Offline = Annotated[bool, typer.Option("--offline", help="Only use prices fetched before.")]
@@ -81,8 +84,11 @@ def holdings(ctx: typer.Context, offline: Offline = False) -> None:
         rows = Report(storage, market).holdings()
     if rows:
         # Kept narrow, and folding instead of cutting off, so that no digits get lost.
-        table = Table("Symbol", box=box.SIMPLE_HEAD)
-        for heading in ("Units", "Avg. cost", "Price", "Value", "Unrealized", "Realized"):
+        table = Table(
+            "Symbol", box=box.SIMPLE_HEAD, show_edge=False, pad_edge=False, collapse_padding=True
+        )
+        headings = ("Units", "Avg.\ncost", "Price", "Value", "Unrealized", "Realized", "Dividends")
+        for heading in headings:
             table.add_column(heading, justify="right", overflow="fold")
         for currency in sorted({row.item.currency for row in rows}):
             group = [row for row in rows if row.item.currency == currency]
@@ -108,6 +114,7 @@ def _holding_cells(row: Holding) -> list[str]:
         _amount(row.value),
         _gain(row.unrealized),
         _gain(row.position.realized),
+        _amount(row.dividends),
     ]
 
 
@@ -117,6 +124,7 @@ def _total_cells(rows: list[Holding]) -> list[str]:
         _amount(sum((row.value for row in rows if row.value is not None), zero)),
         _gain(sum((row.unrealized for row in rows if row.unrealized is not None), zero)),
         _gain(sum((row.position.realized for row in rows), zero)),
+        _amount(sum((row.dividends for row in rows), zero)),
     ]
 
 
@@ -226,8 +234,11 @@ def depot_remove(ctx: typer.Context, symbol: Symbol, yes: Yes = False) -> None:
         item = portfolio.item(symbol)
         portfolio.check_removable(item.symbol, datetime.now())
         count = len(portfolio.transactions(item.symbol))
+        dividends = len(portfolio.dividends(item.symbol))
         if not yes:
-            extra = f" and delete its {count} transactions" if count else ""
+            extra = (
+                f" and delete its {count} transactions and {dividends} dividends" if count else ""
+            )
             typer.confirm(f"Remove {item.symbol} - {item.name}{extra}?", abort=True)
         portfolio.remove_item(item.symbol, datetime.now())
     typer.echo(f"Removed {item.symbol}.")
@@ -349,6 +360,57 @@ def tx_import(ctx: typer.Context, file: Annotated[Path, typer.Argument()]) -> No
         storage.add(transactions=added)
     skipped = len(candidates) - len(added)
     typer.echo(f"Imported {len(added)} transactions, skipped {skipped} already recorded.")
+
+
+@dividend_app.command("list")
+def dividend_list(
+    ctx: typer.Context,
+    symbol: Annotated[str | None, typer.Argument(help="Only show this symbol.")] = None,
+) -> None:
+    """List dividends, grouped by depot item."""
+    with open_storage(ctx) as storage:
+        portfolio = Portfolio(storage)
+        items = [portfolio.item(symbol)] if symbol else portfolio.items()
+        groups = [
+            (item, dividends) for item in items if (dividends := portfolio.dividends(item.symbol))
+        ]
+    if not groups:
+        typer.echo("No dividends.")
+        return
+    console = Console()
+    for item, dividends in groups:
+        table = Table(
+            title=escape(f"{item.symbol} - {item.name}"), title_justify="left", show_footer=True
+        )
+        table.add_column("Date", footer="Total")
+        total = sum((d.amount for d in dividends), Decimal(0))
+        table.add_column(f"Amount ({item.currency})", justify="right", footer=_amount(total))
+        for d in dividends:
+            table.add_row(d.date.isoformat(), _amount(d.amount))
+        console.print(table)
+
+
+@dividend_app.command("add")
+def dividend_add(
+    ctx: typer.Context,
+    symbol: Symbol,
+    amount: Annotated[str, typer.Option(prompt=True, help="Total for all units, before taxes.")],
+    date: Annotated[
+        str | None, typer.Option(help="Payment date, YYYY-MM-DD (asked for if missing).")
+    ] = None,
+) -> None:
+    """Add a dividend payment, in the item's currency.
+
+    To revert one, add it again with the same date and a negated amount.
+    """
+    with open_storage(ctx) as storage:
+        portfolio = Portfolio(storage)
+        item = portfolio.item(symbol)
+        if date is None:
+            date = typer.prompt("Payment date", default=f"{datetime.now():%Y-%m-%d}")
+        dividend = Dividend(item.symbol, parse_timestamp(date).date(), parse_decimal(amount))
+        portfolio.add_dividend(dividend)
+    typer.echo(f"Added: {dividend.amount:f} {item.currency} from {item.symbol} on {dividend.date}.")
 
 
 @app.command("import-dat")
